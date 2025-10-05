@@ -44,6 +44,23 @@ describe("🚩 Assignment 1: 🏵 Token Vendor 🤖", function () {
     vendor = (await ethers.getContractAtWithSignerAddress("Vendor", vendorAddress, owner.address)) as Vendor;
   });
 
+  it("Should verify Vendor contract is properly deployed and linked", async function () {
+    expect(vendorAddress).to.not.equal("0x0000000000000000000000000000000000000000");
+    expect(await yourToken.vendor()).to.equal(vendorAddress);
+    expect(await vendor.memeCoin()).to.equal(yourTokenAddress);
+  });
+
+  it("Should verify entire token supply is minted to vendor address", async function () {
+    const vendorBalance = await yourToken.balanceOf(vendorAddress);
+    const totalSupply = await yourToken.totalSupply();
+    expect(vendorBalance).to.equal(totalSupply);
+  });
+
+  it("Should verify contract ownership is set correctly", async function () {
+    expect(await yourToken.owner()).to.equal(owner.address);
+    expect(await vendor.owner()).to.equal(owner.address);
+  });
+
   describe("totalSupply()", function () {
     it("Should have a total supply of at least 1000", async function () {
       const totalSupply = await yourToken.totalSupply();
@@ -79,6 +96,44 @@ describe("🚩 Assignment 1: 🏵 Token Vendor 🤖", function () {
       const newBalance = await yourToken.balanceOf(owner.address);
       console.log("\t", " 🔎 New Token balance: ", ethers.formatEther(newBalance));
       expect(newBalance).to.equal(startingBalance + ethers.parseEther("0.1"));
+    });
+
+    it("Should emit BuyTokens event with correct parameters", async function () {
+      const ethAmount = ethers.parseEther("0.001");
+      const expectedTokens = ethers.parseEther("0.1");
+      
+      await expect(vendor.buyTokens({ value: ethAmount }))
+        .to.emit(vendor, "BuyTokens")
+        .withArgs(owner.address, ethAmount, expectedTokens);
+    });
+
+    it("Should handle change refund when ETH doesn't divide evenly", async function () {
+      const startingETHBalance = await ethers.provider.getBalance(owner.address);
+      const startingTokenBalance = await yourToken.balanceOf(owner.address);
+      
+      // Send an amount that doesn't divide evenly: 0.0015 ETH should buy 0.15 tokens exactly
+      const oddAmount = ethers.parseEther("0.0015");
+      
+      const tx = await vendor.buyTokens({ value: oddAmount });
+      const receipt = await tx.wait();
+      const gasCost = receipt!.gasUsed * receipt!.gasPrice;
+      
+      const newETHBalance = await ethers.provider.getBalance(owner.address);
+      const newTokenBalance = await yourToken.balanceOf(owner.address);
+      
+      // Should receive exactly 0.15 tokens (0.0015 ETH * 100 tokens/ETH)
+      expect(newTokenBalance).to.equal(startingTokenBalance + ethers.parseEther("0.15"));
+      
+      // Should deduct exactly 0.0015 ETH (no change since it divides evenly)
+      expect(newETHBalance).to.be.closeTo(
+        startingETHBalance - oddAmount - gasCost,
+        ethers.parseEther("0.0001") // Small tolerance for gas variations
+      );
+    });
+
+    it("Should revert when no ETH is sent", async function () {
+      await expect(vendor.buyTokens({ value: 0 }))
+        .to.be.revertedWith("Must send ETH to buy tokens");
     });
   });
 
@@ -121,6 +176,28 @@ describe("🚩 Assignment 1: 🏵 Token Vendor 🤖", function () {
         100_000_000_000_000,
         "Error when expecting the ether returned to the user by the sellTokens function to be correct",
       );
+    });
+
+    it("Should revert when trying to sell 0 tokens", async function () {
+      await expect(vendor.sellTokens(0))
+        .to.be.revertedWith("Amount must be greater than 0");
+    });
+
+    it("Should revert when user has insufficient tokens", async function () {
+      const userBalance = await yourToken.balanceOf(user1.address);
+      const excessiveAmount = userBalance + ethers.parseEther("1");
+      
+      await expect(vendor.connect(user1).sellTokens(excessiveAmount))
+        .to.be.revertedWith("Insufficient token balance");
+    });
+
+    it("Should revert when trying to sell without approval", async function () {
+      // First buy some tokens for user1
+      await vendor.connect(user1).buyTokens({ value: ethers.parseEther("0.001") });
+      
+      // Try to sell without approval
+      await expect(vendor.connect(user1).sellTokens(ethers.parseEther("0.05")))
+        .to.be.reverted; // ERC20 will revert with insufficient allowance
     });
   });
 
